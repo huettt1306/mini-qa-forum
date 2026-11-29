@@ -1,18 +1,30 @@
 """Reset and benchmark the disposable school_forum data at three scales."""
 import argparse
 import json
+import os
+import platform
 import re
 import statistics
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from functools import partial
+from math import isfinite
 from pathlib import Path
+
+from pymongo import version as pymongo_version
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api.db import database, teacher_report, teacher_report_pipeline
+from benchmark.benchmark_render import render
+from benchmark.benchmark_scenarios import (
+    READ_MIX, REPORT, WORKERS, benchmark_actor, inspect_replica_set, load_metrics,
+    measure_writes, run_workload, timestamp, verify_transactions,
+)
 from benchmark.benchmark_seed import HOT_TITLE, SCALES, SCALES_NAMES, append_to_scale, validate_scale
 from ensure_indexes import ensure_indexes
 
@@ -130,6 +142,27 @@ def query_factories(hot, post, mine):
     return {'Q1_resolved_hot': q1, 'Q2_comments': q2, 'Q3_mine': q3}
 
 
+def measure_concurrency(ids, operations, repeats, timeout_seconds):
+    hot, space, post, mine = ids
+    factories = query_factories(hot, post, mine)
+
+    def consume(factory):
+        list(factory())
+
+    mixed = [(name, None, partial(consume, factory)) for name, factory in factories.items()]
+    report = [(REPORT, None, partial(teacher_report, space['teacherId'],
+                                    'SUBJECT_CLASS', space['_id']))]
+    results = []
+    for workload, tasks, names in ((READ_MIX, mixed, [READ_MIX, *factories]),
+                                    (REPORT, report, [REPORT])):
+        for workers in WORKERS:
+            runs = [run_workload(tasks * operations, workers, timeout_seconds)
+                    for _ in range(repeats)]
+            results.append({'workers': workers, 'workload': workload,
+                            'metrics': load_metrics(runs, names), 'runs': runs})
+    return results
+
+
 def rare_regex_query(hot):
     pattern = re.escape(RARE_REGEX_TERM)
     return {
@@ -194,8 +227,9 @@ ALL_QUERIES = ('Q1_resolved_hot', 'Q2_comments', 'Q3_mine',
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scales', nargs='+', type=int, choices=tuple(SCALES),
-                        default=list(SCALES))
+    parser.add_argument('--mode', choices=('index', 'suite', 'verify', 'concurrency', 'writes'),
+                        default='index')
+    parser.add_argument('--scales', nargs='+', type=int, choices=tuple(SCALES))
     parser.add_argument('--queries', nargs='+', choices=ALL_QUERIES,
                         default=list(ALL_QUERIES))
     parser.add_argument('--server-repeats', type=int, default=12)
@@ -203,21 +237,43 @@ def parse_args(argv=None):
     parser.add_argument('--reuse-existing', action='store_true')
     parser.add_argument('--phase', choices=('both', 'after'), default='both')
     parser.add_argument('--keep-data', action='store_true')
+    parser.add_argument('--load-repeats', type=int, default=3)
+    parser.add_argument('--operations', type=int, default=60)
+    parser.add_argument('--timeout-seconds', type=float, default=10)
+    parser.add_argument('--location', default=os.environ.get('BENCHMARK_LOCATION'))
+    parser.add_argument('--cluster', help='Cấu hình cluster, ví dụ tier và vùng triển khai')
     args = parser.parse_args(argv)
+    if args.scales is None:
+        if args.mode in ('index', 'suite'):
+            args.scales = list(SCALES)
+        else:
+            parser.error('Chế độ độc lập cần --scales với đúng một mốc dữ liệu')
+    if len(set(args.scales)) != len(args.scales):
+        parser.error('Các mốc dữ liệu phải khác nhau')
     if args.server_repeats < 1 or args.client_repeats < 1:
         parser.error('Số lần đo phải lớn hơn 0')
     if args.reuse_existing != (args.phase == 'after'):
         parser.error('--reuse-existing và --phase after phải đi cùng nhau')
     if args.reuse_existing and len(args.scales) != 1:
         parser.error('Chế độ reuse chỉ nhận một mốc')
+    if args.mode != 'index':
+        if not args.location or not args.location.strip():
+            parser.error('Cần --location hoặc BENCHMARK_LOCATION để ghi vị trí máy đo')
+        if args.reuse_existing:
+            parser.error('--reuse-existing dành cho chế độ index')
+        if args.mode != 'suite' and (len(args.scales) != 1 or args.keep_data):
+            parser.error('Chế độ độc lập chỉ nhận một mốc và tự giữ dữ liệu seed')
+        if args.load_repeats < 3 or args.operations < max(WORKERS):
+            parser.error('Cần ít nhất 3 lượt và 20 thao tác mỗi loại')
+        if not isfinite(args.timeout_seconds) or args.timeout_seconds <= 0:
+            parser.error('Timeout phải là số hữu hạn lớn hơn 0')
     return args
 
 
 def output_dir(args):
-    if (args.scales == list(SCALES) and set(args.queries) == set(ALL_QUERIES)
+    if (args.mode == 'index' and args.scales == list(SCALES) and set(args.queries) == set(ALL_QUERIES)
             and not args.reuse_existing):
         return OUT
-    from datetime import datetime, timezone
     suffix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     return OUT / 'runs' / suffix
 
@@ -248,12 +304,98 @@ def verify_manifest(scale, ids):
         raise RuntimeError('Database không khớp manifest dữ liệu benchmark')
 
 
+def _save_results(destination, results):
+    path = destination / 'results.json'
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(results, default=str, indent=2, ensure_ascii=False),
+                         encoding='utf-8')
+    temporary.replace(path)
+    render(path)
+
+
+def _load_report(args, destination):
+    options = database.client.options
+    report = {
+        'environment': {'mode': args.mode, 'observedAt': timestamp(), 'database': database.name,
+                        'host': platform.node(), 'location': args.location.strip(),
+                        'cluster': args.cluster, 'maxPoolSize': options.pool_options.max_pool_size,
+                        'pythonVersion': platform.python_version(), 'pymongoVersion': pymongo_version,
+                        'retryWrites': options.retry_writes, 'readPreference': database.read_preference.name,
+                        'writeConcern': database.write_concern.document,
+                        'serverSelectionTimeoutSeconds': options.server_selection_timeout,
+                        'workers': list(WORKERS), 'timeoutSeconds': args.timeout_seconds,
+                        'loadRepeats': args.load_repeats, 'operations': args.operations},
+        'verification': {'replicaSet': inspect_replica_set(args.timeout_seconds), 'transactions': []},
+        'scales': [],
+    }
+    _save_results(destination, report)
+    print(f'Kết quả lưu tại {destination}', flush=True)
+    return report
+
+
+def _verify_before_load(args, destination, report, scale, topic, actor):
+    verification = report['verification']
+    verification['transactionScale'] = scale
+    verification['transactions'] = verify_transactions(topic, actor, args.timeout_seconds)
+    passed_cases = {case['case'] for case in verification['transactions']
+                    if case['outcome'] == 'passed'}
+    passed = verification['replicaSet']['outcome'] == 'passed' and passed_cases == {'commit', 'rollback'}
+    verification['passed'] = passed
+    _save_results(destination, report)
+    if not passed:
+        print(f'Kiểm chứng bắt buộc chưa đạt. Xem {destination / "benchmark_load.md"}', flush=True)
+    return passed
+
+
+def _measure_load(args, destination, report, item, ids, actor):
+    options = (args.operations, args.load_repeats, args.timeout_seconds)
+    if args.mode in ('suite', 'concurrency'):
+        print(f'{item["scale"]} đọc đồng thời', flush=True)
+        item['concurrency'] = measure_concurrency(ids, *options)
+        _save_results(destination, report)
+    if args.mode in ('suite', 'writes'):
+        print(f'{item["scale"]} hiệu năng ghi', flush=True)
+        item['writes'] = measure_writes(ids[0], actor, *options)
+    try:
+        item['counts'] = validate_scale(database, item['scale'])
+        item['seedValidatedAfterLoad'] = True
+    except Exception:
+        item['seedValidatedAfterLoad'] = False
+        raise
+    finally:
+        _save_results(destination, report)
+    return all(run['consistency']['passed'] for workload in item.get('writes', [])
+               for run in workload['runs'])
+
+
+def _run_existing(args, destination, report):
+    scale = args.scales[0]
+    counts = validate_scale(database, scale)
+    verify_indexes()
+    ids = sample_ids()
+    actor = benchmark_actor()
+    item = {'scale': scale, 'counts': counts, 'sample': dataset_signature(scale, ids)}
+    report['scales'].append(item)
+    if not _verify_before_load(args, destination, report, scale, ids[0], actor):
+        return 1
+    if args.mode != 'verify' and not _measure_load(args, destination, report, item, ids, actor):
+        return 1
+    return 0
+
+
 def run(args=None):
     args = args or parse_args()
     destination = output_dir(args)
     destination.mkdir(parents=True, exist_ok=True)
-    results = []
+    report = _load_report(args, destination) if args.mode != 'index' else None
+    if args.mode in ('verify', 'concurrency', 'writes'):
+        return _run_existing(args, destination, report)
+    results = report['scales'] if report is not None else []
+    output = report if report is not None else results
     selected = set(args.queries)
+    reset_started = False
+    consistent = True
+    actor = None
     try:
         if args.reuse_existing:
             scale = args.scales[0]
@@ -267,7 +409,9 @@ def run(args=None):
                             'after': after})
         else:
             # Exactly one initial reset; later milestones append without replacing IDs.
-            for name in database.list_collection_names():
+            names = database.list_collection_names()
+            reset_started = True
+            for name in names:
                 database.drop_collection(name)
             ids = None
             for scale in SCALES:
@@ -287,31 +431,33 @@ def run(args=None):
                 after = measure('after', scale, ids, selected,
                                 args.server_repeats, args.client_repeats)
                 stats = {name: database.command('collStats', name) for name in SCALES_NAMES}
-                results.append({'scale': scale, 'counts': validate_scale(database, scale),
-                                'before': before, 'after': after,
-                                'sizes': {name: {'dataSize': value['size'],
-                                                 'indexSize': value['totalIndexSize']}
-                                          for name, value in stats.items()}})
-                (destination / 'results.json').write_text(
-                    json.dumps(results, default=str, indent=2), encoding='utf-8')
-                subprocess.run([sys.executable, str(ROOT / 'benchmark' / 'benchmark_render.py'),
-                                '--results', str(destination / 'results.json')], check=True)
+                item = {'scale': scale, 'counts': validate_scale(database, scale),
+                        'before': before, 'after': after,
+                        'sizes': {name: {'dataSize': value['size'],
+                                         'indexSize': value['totalIndexSize']}
+                                  for name, value in stats.items()}}
+                results.append(item)
+                _save_results(destination, output)
+                if report is not None:
+                    if actor is None:
+                        actor = benchmark_actor()
+                        if not _verify_before_load(args, destination, report, scale, ids[0], actor):
+                            return 1
+                    consistent = _measure_load(args, destination, report, item, ids, actor) and consistent
                 if scale == max(args.scales):
                     break
         if args.reuse_existing:
-            (destination / 'results.json').write_text(
-                json.dumps(results, default=str, indent=2), encoding='utf-8')
-            subprocess.run([sys.executable, str(ROOT / 'benchmark' / 'benchmark_render.py'),
-                            '--results', str(destination / 'results.json')], check=True)
+            _save_results(destination, results)
             print(f'After-only result: {destination / "results.json"}', flush=True)
     finally:
-        if not args.reuse_existing and not args.keep_data:
+        if reset_started and not args.keep_data:
             print('=== Restore development seed ===', flush=True)
             subprocess.run([sys.executable, str(ROOT / 'seed.py')], check=True)
             ensure_indexes()
             MANIFEST.unlink(missing_ok=True)
             print('Restored', flush=True)
+    return 0 if consistent else 1
 
 
 if __name__ == '__main__':
-    run()
+    sys.exit(run())

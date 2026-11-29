@@ -161,7 +161,17 @@ def create_post(space_type, space_id, user, title, content):
     return database.posts.insert_one(doc).inserted_id
 
 
-def create_comment(post, user, content):
+def _write_comment(doc, session, after_insert=None):
+    database.comments.insert_one(doc, session=session)
+    if after_insert is not None:
+        after_insert(doc["_id"])
+    result = database.posts.update_one(
+        {"_id": doc["postId"]}, {"$inc": {"commentCount": 1}}, session=session)
+    if not result.matched_count:
+        raise EntityNotFound("Bài viết không còn tồn tại")
+
+
+def create_comment(post, user, content, *, _after_insert=None):
     comment_id = ObjectId()
     doc = {
         "_id": comment_id, "postId": post["_id"],
@@ -170,11 +180,7 @@ def create_comment(post, user, content):
     }
     with client.start_session() as session:
         with session.start_transaction():
-            database.comments.insert_one(doc, session=session)
-            result = database.posts.update_one(
-                {"_id": post["_id"]}, {"$inc": {"commentCount": 1}}, session=session)
-            if not result.matched_count:
-                raise EntityNotFound("Bài viết không còn tồn tại")
+            _write_comment(doc, session, _after_insert)
     return comment_id
 
 

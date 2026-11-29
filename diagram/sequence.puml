@@ -1,0 +1,207 @@
+@startuml
+!theme plain
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+
+actor "Người dùng đã đăng nhập" as User
+participant "Flask\napi/index.py" as App
+participant "api/db.py" as Store
+database MongoDB as DB
+
+User -> App : GET /space/<space_type>/<space_id>?q=...&status=...&page=...
+activate App
+
+App -> App : accessible_space(space_type, space_id)
+App -> Store : get_space(space_type, space_id)
+activate Store
+Store -> DB : find_one theo _id trong subject_classes hoặc topics
+activate DB
+DB --> Store : Không gian
+deactivate DB
+Store --> App : Không gian hoặc lỗi 404
+deactivate Store
+
+App -> App : Kiểm tra quyền truy cập theo vai trò và không gian
+
+alt Có quyền và tham số hợp lệ
+  App -> Store : list_posts(space_type, space_id, search, status, user_id, page)
+  activate Store
+  
+  Store -> DB : posts.find(query).sort(createdAt DESC, _id DESC)\n.skip((page - 1) * 10).limit(11)
+  activate DB
+  DB --> Store : Tối đa 11 bài
+  deactivate DB
+  Store --> App : rows
+  deactivate Store
+  App --> User : space.html với 10 bài đầu và has_next = len(rows) > 10
+else Không gian thiếu, sai quyền hoặc tham số sai
+  App --> User : 404, 403 hoặc 400 tương ứng
+end
+deactivate App
+@enduml
+
+@startuml
+!theme plain
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+
+actor "Giáo viên phụ trách" as Teacher
+participant "Flask\napi/index.py" as App
+participant "api/db.py" as Store
+database MongoDB as DB
+
+Teacher -> App : POST /post/<post_id>/mark-correct/<comment_id>\nhoặc /post/<post_id>/unmark-correct/<comment_id> (kèm _csrf)
+activate App
+
+App -> App : Kiểm tra CSRF và yêu cầu đăng nhập
+App -> Store : set_correct(post_id, comment_id, correct, user)
+activate Store
+
+group Transaction trong cùng session
+  Store -> DB : posts.find_one theo _id
+  activate DB
+  DB --> Store : Bài viết (hoặc không tìm thấy -> 404)
+  deactivate DB
+
+  Store -> DB : Kiểm tra giáo viên phụ trách không gian chứa bài
+  activate DB
+  DB --> Store : Kết quả phân quyền
+  deactivate DB
+
+  alt Đúng vai trò TEACHER và đang phụ trách
+    Store -> DB : comments.find_one_and_update\nLọc _id, postId, isCorrect = not correct -> Đặt isCorrect = correct
+    activate DB
+    DB --> Store : Phản hồi đã cập nhật (hoặc rỗng)
+    deactivate DB
+
+    Store -> DB : posts.update_one với $inc correctCommentCount\n(+1 khi duyệt, -1 khi hủy duyệt với điều kiện > 0)
+    activate DB
+    DB --> Store : matched_count
+    deactivate DB
+
+    alt Cập nhật cả 2 collection thành công
+      Store -> DB : Commit transaction
+    else Không tìm thấy phản hồi / sai trạng thái / lệch bộ đếm
+      Store -> Store : Ném ConflictError (409) & Rollback
+    end
+  else Không đủ quyền
+    Store -> Store : Ném PermissionDenied (403) & Rollback
+  end
+end
+
+alt Commit thành công
+  Store --> App : Thành công
+  App --> Teacher : Flash và chuyển về trang chi tiết bài
+else Ngoại lệ nghiệp vụ
+  Store --> App : Lỗi nghiệp vụ
+  deactivate Store
+  App --> Teacher : Trang lỗi 403, 404 hoặc 409 tương ứng
+end
+deactivate App
+@enduml
+
+@startuml
+!theme plain
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+
+actor "Người dùng" as User
+participant "Flask\napi/index.py" as App
+participant "api/db.py" as Store
+database MongoDB as DB
+
+User -> App : POST /password\n(old_password, new_password, confirm_password, _csrf)
+activate App
+
+App -> App : Kiểm tra CSRF và phiên đăng nhập
+
+alt Xác nhận mật khẩu mới không khớp
+  App --> User : Trả về lỗi 400
+else Xác nhận khớp
+  App -> Store : change_password(user_id, old_password, new_password)
+  activate Store
+
+  opt Mật khẩu mới dưới 8 ký tự
+    Store --> App : InvalidInput (400)
+  end
+
+  Store -> DB : users.find_one theo _id
+  activate DB
+  DB --> Store : Tài khoản với chuỗi băm trong password
+  deactivate DB
+
+  Store -> Store : bcrypt.checkpw(old_password, user.password)
+
+  alt Mật khẩu hiện tại sai
+    Store --> App : PermissionDenied (403)
+  else Mật khẩu hiện tại đúng
+    Store -> Store : Tạo chuỗi băm mới bằng bcrypt và gensalt()
+    Store -> DB : users.update_one\nLọc _id và password cũ, đặt password mới
+    activate DB
+    DB --> Store : modified_count
+    deactivate DB
+
+    alt Không cập nhật được (xung đột phiên)
+      Store --> App : ConflictError (409)
+    else Cập nhật thành công
+      Store --> App : Thành công
+      deactivate Store
+      App -> App : session.clear()
+      App --> User : Flash và chuyển về /login
+    end
+  end
+end
+deactivate App
+@enduml
+
+@startuml
+!theme plain
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+
+actor "Giáo viên" as Teacher
+participant "Flask\napi/index.py" as App
+participant "api/db.py" as Store
+database MongoDB as DB
+
+Teacher -> App : GET /reports?space=SUBJECT_CLASS:<space_id>
+activate App
+
+App -> App : require_user("TEACHER")
+App -> Store : list_spaces(user)
+activate Store
+Store -> DB : Đọc danh sách lớp phụ trách và chủ đề
+activate DB
+DB --> Store : Lớp và chủ đề
+deactivate DB
+Store --> App : Danh sách lớp dùng để chọn báo cáo
+deactivate Store
+
+alt Đã chọn không gian
+  App -> Store : teacher_report(user_id, space_type, space_id)
+  activate Store
+  Store -> Store : Chỉ chấp nhận SUBJECT_CLASS
+  Store -> DB : subject_classes.find_one theo _id
+  activate DB
+  DB --> Store : Lớp môn học
+  deactivate DB
+  Store -> Store : Kiểm tra teacherId == user_id
+
+  alt Đúng loại không gian và đúng giáo viên phụ trách
+    Store -> DB : users.aggregate(teacher_report_pipeline(space))
+    activate DB
+
+    DB --> Store : rows
+    deactivate DB
+    Store --> App : rows
+    App --> Teacher : reports.html với danh sách lớp và số liệu
+  else Loại không gian, lớp hoặc quyền không hợp lệ
+    Store --> App : Lỗi nghiệp vụ 400, 404 hoặc 403
+    deactivate Store
+    App --> Teacher : Trang lỗi tương ứng
+  end
+else Chưa chọn không gian
+  App --> Teacher : reports.html với danh sách lớp và bảng trống
+end
+deactivate App
+@enduml

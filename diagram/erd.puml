@@ -1,0 +1,98 @@
+@startuml
+!theme plain
+hide circle
+skinparam linetype ortho
+skinparam shadowing false
+skinparam roundcorner 8
+
+skinparam entity {
+  BackgroundColor #FFFFFF
+  BorderColor #2B547E
+  HeaderBackgroundColor #2B547E
+  FontColor #1F2937
+  AttributeFontSize 12
+}
+
+' 1. Collection USERS
+entity "users" as users {
+  **_id : ObjectId** <<PK>>
+  --
+  username : String <<Unique>>
+  password : String
+  fullName : String
+  role : String // ADMIN | TEACHER | STUDENT
+  class : String | null // Lớp hành chính (STUDENT)
+  subject : String // Môn dạy (TEACHER)
+}
+
+' 2. Collection SUBJECT_CLASSES
+entity "subject_classes" as subject_classes {
+  **_id : ObjectId** <<PK>>
+  --
+  subject : String // Tên môn học
+  targetClass : String // Lớp hành chính
+  **teacherId : ObjectId** <<FK -> users._id>>
+  teacherName : String <<Denormalized>>
+}
+
+' 3. Collection TOPICS
+entity "topics" as topics {
+  **_id : ObjectId** <<PK>>
+  --
+  title : String
+  description : String
+  **teacherId : ObjectId** <<FK -> users._id>>
+  teacherName : String <<Denormalized>>
+}
+
+' 4. Collection POSTS
+entity "posts" as posts {
+  **_id : ObjectId** <<PK>>
+  --
+  spaceType : String // SUBJECT_CLASS | TOPIC
+  **spaceId : ObjectId** <<Polymorphic FK>>
+  title : String
+  content : String
+  **author : Object** <<Embedded>>
+    |-- **userId : ObjectId** <<FK -> users._id>>
+    |-- fullName : String <<Denormalized>>
+    |-- role : String <<Denormalized>>
+  commentCount : Number <<Denormalized>>
+  correctCommentCount : Number <<Denormalized>>
+  createdAt : Date
+}
+
+' 5. Collection COMMENTS
+entity "comments" as comments {
+  **_id : ObjectId** <<PK>>
+  --
+  **postId : ObjectId** <<FK -> posts._id>>
+  content : String
+  **author : Object** <<Embedded>>
+    |-- **userId : ObjectId** <<FK -> users._id>>
+    |-- fullName : String <<Denormalized>>
+    |-- role : String <<Denormalized>>
+  isCorrect : Boolean
+  createdAt : Date
+}
+
+' CÁC MỐI QUAN HỆ THAM CHIẾU OBJECTID
+users ||--o{ subject_classes : "phụ trách\n(_id -> teacherId)"
+users ||--o{ topics : "phụ trách\n(_id -> teacherId)"
+
+users ||--o{ posts : "tạo bài\n(_id -> author.userId)"
+users ||--o{ comments : "phản hồi\n(_id -> author.userId)"
+
+subject_classes ||..o{ posts : "chứa bài viết\n(_id -> spaceId)"
+topics ||..o{ posts : "chứa bài viết\n(_id -> spaceId)"
+
+posts ||--o{ comments : "có danh sách\n(_id -> postId)"
+
+note bottom of posts
+  **Chiến lược Hybrid (Tham chiếu + Phi chuẩn hóa):**
+  • Tham chiếu đa hình: spaceType xác định spaceId trỏ tới subject_classes hoặc topics.
+  • Phi chuẩn hóa: Lưu kèm teacherName, author (fullName, role) và các bộ đếm
+    để hiển thị danh sách tức thì mà không cần truy vấn chéo sang users hay comments.
+end note
+
+@enduml

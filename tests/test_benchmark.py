@@ -7,6 +7,7 @@ from pathlib import Path
 from contextlib import redirect_stderr
 import unittest
 from unittest.mock import MagicMock, patch
+from xml.etree import ElementTree
 
 from bson import ObjectId
 
@@ -60,8 +61,17 @@ class BenchmarkTest(unittest.TestCase):
             render(path)
             summary = (Path(folder) / 'benchmark_summary.md').read_text()
             self.assertIn('| 5,000 | Q1_resolved_hot | 3 → 3 |', summary)
-            self.assertIn('5k', (Path(folder) / 'benchmark_chart.svg').read_text())
-            self.assertTrue((Path(folder) / 'benchmark_report.md').exists())
+            svg = ElementTree.parse(Path(folder) / 'benchmark_chart.svg')
+            chart_text = ''.join(svg.getroot().itertext())
+            self.assertIn('5k', chart_text)
+            self.assertIn('Trước Index', chart_text)
+            self.assertIn('Sau Index', chart_text)
+            self.assertIn('Số document', chart_text)
+            self.assertIn('Server (explain)', chart_text)
+            self.assertIn('Ứng dụng (truy vấn thật)', chart_text)
+            self.assertIn('Trước Index · 5k · Thời gian (ms) · 3', chart_text)
+            self.assertIn('Sau Index · 5k · Thời gian (ms) · 12.5', chart_text)
+            self.assertFalse((Path(folder) / 'benchmark_report.md').exists())
 
     def test_renderer_handles_after_only_without_inventing_before_values(self):
         query = {'explain': {'serverMedianMs': 2, 'executionTimeMillis': 2},
@@ -73,7 +83,11 @@ class BenchmarkTest(unittest.TestCase):
             render(path)
             summary = (Path(folder) / 'benchmark_summary.md').read_text()
             self.assertIn('| 100,000 | Q1_resolved_hot | — → 2 |', summary)
-            self.assertIn('phase `after`', (Path(folder) / 'benchmark_report.md').read_text())
+            self.assertIn('phase `after`', summary)
+            svg = ElementTree.parse(Path(folder) / 'benchmark_chart.svg')
+            chart_text = ''.join(svg.getroot().itertext())
+            self.assertIn('Sau Index · 100k · Thời gian (ms) · 10', chart_text)
+            self.assertNotIn('Trước Index', chart_text)
 
     def test_cli_selects_partial_run_and_reuse_requires_after(self):
         args = runner.parse_args(['--scales', '100000', '--queries', 'regex_hot',
