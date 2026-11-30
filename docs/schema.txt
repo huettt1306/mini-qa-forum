@@ -1,8 +1,10 @@
 KIẾN TRÚC DỮ LIỆU MONGODB HIỆN TẠI
 
 Database: school_forum (api/db.py). Các collection được seed.py tạo lại sau khi
-xóa toàn bộ collection cũ; ensure_indexes.py tạo index riêng sau khi seed.
-Mọi _id và trường tham chiếu ID dưới đây là ObjectId; createdAt là BSON Date.
+xóa toàn bộ collection cũ. Chạy ensure_indexes.py sau khi seed để tạo các
+index còn thiếu. Danh sách dưới đây gồm 9 index phụ được định nghĩa trong
+script, ngoài index _id mặc định của MongoDB trên mỗi collection.
+Mọi _id và trường tham chiếu ID dưới đây là ObjectId; createdAt ở posts và comments là BSON Date.
 Không có collection images và không có trường imageId.
 
 1. users
@@ -10,7 +12,7 @@ Không có collection images và không có trường imageId.
    role (ADMIN | TEACHER | STUDENT), class (string hoặc null).
    Giáo viên có thêm subject (string, ví dụ "Tiếng Anh"). Học sinh có class
    là mã lớp hành chính, ví dụ "10A1". Admin có class = null.
-   Index: username ASC, unique.
+   Index: username ASC, unique; (role ASC, class ASC).
 
 2. subject_classes
    _id, subject (string, ví dụ "Tiếng Anh"), targetClass (mã lớp hành chính),
@@ -34,6 +36,7 @@ Không có collection images và không có trường imageId.
    Index: (spaceId ASC, spaceType ASC, createdAt DESC, _id DESC);
           (spaceId ASC, author.userId ASC).
    Danh sách bài viết sắp xếp createdAt DESC, _id DESC và phân trang 10 bài.
+   Tìm tiêu đề hoặc nội dung bằng regex đã escape, không phân biệt hoa thường.
 
 5. comments
    _id, postId -> posts._id,
@@ -41,18 +44,9 @@ Không có collection images và không có trường imageId.
    content (string), isCorrect (bool), createdAt.
    Index: (postId ASC, isCorrect DESC, createdAt ASC, _id ASC);
           (author.userId ASC, postId ASC).
-   Báo cáo nối comments.postId với posts._id bằng $lookup để lọc không gian.
+   Báo cáo lớp môn học chạy users.aggregate(), lọc học sinh cùng lớp hành chính,
+   dùng $lookup để thống kê bài và phản hồi. Phản hồi nối với bài gốc qua postId.
    Phản hồi mới có isCorrect = false. Giáo viên phụ trách thay đổi trạng thái
    duyệt; posts.correctCommentCount được tăng/giảm trong cùng transaction.
 
-RÀNG BUỘC VÀ CẬP NHẬT
-   - MongoDB không tự áp khóa ngoại; ứng dụng kiểm tra quyền và quan hệ trước
-     các thao tác. author và teacherName là dữ liệu sao chép để hiển thị.
-   - Tạo phản hồi và tăng posts.commentCount cùng transaction.
-   - Duyệt/hủy duyệt cập nhật comments.isCorrect và posts.correctCommentCount
-     cùng transaction.
-   - Tác giả, giáo viên phụ trách hoặc admin được xóa nội dung theo quyền.
-   - Xóa phản hồi giảm commentCount và correctCommentCount nếu là đáp án đúng.
-   - Xóa bài viết đồng thời xóa toàn bộ comments tham chiếu qua postId.
-   - Seed tạo 1.571 users, 210 subject_classes, 5 topics, 1.000 posts và
-     4.000 comments; không tạo ảnh hay thông báo.
+

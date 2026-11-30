@@ -2,20 +2,21 @@ HỆ THỐNG DIỄN ĐÀN HỎI ĐÁP HỌC TẬP THPT
 
 1. TÀI KHOẢN (ADMIN, TEACHER, STUDENT)
    UC01 - Đăng nhập bằng tên đăng nhập và mật khẩu; đăng xuất.
-   UC02 - Tự đổi mật khẩu sau khi xác nhận mật khẩu hiện tại; đăng nhập lại sau khi đổi.
+   UC02 - Đổi mật khẩu bằng mật khẩu hiện tại; mật khẩu mới tối thiểu 8 ký tự và phải nhập khớp ở ô xác nhận. Đăng nhập lại sau khi đổi.
    UC03 - Xem các lớp môn học và chủ đề mở trên trang chủ theo quyền truy cập.
 
-2. HỎI ĐÁP (STUDENT, TEACHER)
-   UC04 - Xem lớp môn học của mình hoặc chủ đề mở toàn trường.
+2. HỎI ĐÁP (ADMIN XEM; STUDENT VÀ TEACHER XEM VÀ THAM GIA)
+   UC04 - Mở lớp môn học theo quyền hoặc chủ đề mở toàn trường.
    UC05 - Xem danh sách bài viết theo từng không gian, 10 bài/trang; tìm theo tiêu đề/nội dung.
    UC06 - Lọc bài viết: tất cả, chưa có lời giải đúng, đã có lời giải đúng, bài của tôi.
    UC07 - Đăng bài viết gồm tiêu đề và nội dung văn bản.
-   UC08 - Xem bài viết và danh sách phản hồi; gửi phản hồi bằng văn bản.
+   UC08 - Xem chi tiết bài viết và danh sách phản hồi; đáp án đúng hiển thị trước.
+   UC17 - Gửi phản hồi bằng văn bản (STUDENT, TEACHER).
 
 3. DUYỆT ĐÁP ÁN (TEACHER PHỤ TRÁCH KHÔNG GIAN)
    UC09 - Duyệt một phản hồi là đáp án đúng.
    UC10 - Hủy duyệt đáp án; giữ nguyên bài viết và phản hồi.
-   UC11 - Xem báo cáo theo lớp môn học/chủ đề mình phụ trách: số bài viết,
+   UC11 - Xem báo cáo theo lớp môn học mình phụ trách: số bài viết,
           bài đã giải quyết, phản hồi và phản hồi đúng của từng học sinh.
 
 4. QUẢN TRỊ (ADMIN)
@@ -24,11 +25,8 @@ HỆ THỐNG DIỄN ĐÀN HỎI ĐÁP HỌC TẬP THPT
    UC14 - Gán hoặc đổi giáo viên phụ trách lớp môn học và chủ đề mở.
           Giáo viên được gán vào lớp môn phải dạy đúng môn đó.
 
-QUY TẮC CHUNG
-   - Lớp môn học: học sinh thuộc lớp hành chính tương ứng và giáo viên phụ trách
-     được truy cập; admin được xem. Chủ đề mở: người dùng đăng nhập được xem.
-   - Chỉ STUDENT/TEACHER được đăng bài và phản hồi; chỉ giáo viên phụ trách
-     được duyệt hoặc hủy duyệt đáp án.
-   - Nội dung bài viết và phản hồi chỉ là văn bản; request có tệp bị từ chối.
-   - Không có thao tác xóa bài viết hoặc xóa phản hồi trong ứng dụng.
-   - Các form thay đổi dữ liệu được bảo vệ bằng CSRF.
+5. XÓA NỘI DUNG (ADMIN, TEACHER, STUDENT THEO QUYỀN)
+   UC15 - Xóa bài viết và toàn bộ phản hồi của bài trong một giao dịch.
+   UC16 - Xóa phản hồi và giảm commentCount trong một giao dịch; giảm thêm
+          correctCommentCount nếu phản hồi đã được duyệt đúng.
+
