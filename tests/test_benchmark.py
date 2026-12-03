@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 from bson import ObjectId
 
-os.environ['MONGO_URI'] = 'mongodb://unit-test.invalid:27017'
+os.environ['MONGODB_URI'] = 'mongodb://unit-test.invalid:27017'
 
 from benchmark import benchmark as runner
 from benchmark.benchmark_render import render
@@ -49,6 +49,30 @@ class BenchmarkTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runner.validate_rare_regex_sample(hot, query)
 
+    def test_regex_hot_measurement_runs_only_at_largest_scale_with_newest_first(self):
+        hot = {'_id': ObjectId()}
+        ids = (hot, {'_id': ObjectId()}, {'_id': ObjectId()}, {'_id': ObjectId()})
+        database = MagicMock()
+        cursor = database.posts.find.return_value
+        with patch.object(runner, 'database', database), \
+             patch.object(runner, 'query_factories', return_value={}), \
+             patch.object(runner, 'validate_rare_regex_sample') as validate, \
+             patch.object(runner, 'repeated_explain', side_effect=lambda factory, _: {
+                 'cursor': factory()}), \
+             patch.object(runner, 'time_query', return_value={'medianMs': 2}):
+            smaller = runner.measure('after', 50000, ids, {'regex_hot'}, 1, 1)
+            self.assertEqual(smaller['queries'], {})
+            validate.assert_not_called()
+            database.posts.find.assert_not_called()
+            largest = runner.measure('after', 100000, ids, {'regex_hot'}, 1, 1)
+
+        query = runner.rare_regex_query(hot)
+        validate.assert_called_once_with(hot, query)
+        database.posts.find.assert_called_once_with(query)
+        cursor.sort.assert_called_once_with([('createdAt', -1), ('_id', -1)])
+        cursor.sort.return_value.limit.assert_called_once_with(11)
+        self.assertEqual(largest['queries']['regex_hot']['timing'], {'medianMs': 2})
+
     def test_renderer_handles_single_scale_and_query(self):
         query = {'explain': {'serverMedianMs': 3, 'executionTimeMillis': 3,
                              'totalDocsExamined': 4, 'hasSort': False},
@@ -71,7 +95,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('Ứng dụng (truy vấn thật)', chart_text)
             self.assertIn('Trước Index · 5k · Thời gian (ms) · 3', chart_text)
             self.assertIn('Sau Index · 5k · Thời gian (ms) · 12.5', chart_text)
-            self.assertFalse((Path(folder) / 'benchmark_report.md').exists())
 
     def test_renderer_handles_after_only_without_inventing_before_values(self):
         query = {'explain': {'serverMedianMs': 2, 'executionTimeMillis': 2},

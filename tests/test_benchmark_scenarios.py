@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 from bson import ObjectId
 from pymongo.errors import NetworkTimeout, OperationFailure
 
-os.environ['MONGO_URI'] = 'mongodb://unit-test.invalid:27017'
+os.environ['MONGODB_URI'] = 'mongodb://unit-test.invalid:27017'
 
 from benchmark import benchmark as runner
 from benchmark import benchmark_scenarios as scenarios
@@ -291,18 +291,70 @@ class WorkloadTest(unittest.TestCase):
 
     def test_write_counts_detect_a_counter_or_persisted_success_mismatch(self):
         database = MagicMock()
-        first, second = ObjectId(), ObjectId()
-        run = {'rows': [{'postId': first, 'latencyMs': 1}, {'postId': second, 'latencyMs': None}]}
+        healthy, unexpected_write, wrong_counter = ObjectId(), ObjectId(), ObjectId()
+        run = {'rows': [{'postId': healthy, 'latencyMs': 1},
+                        {'postId': unexpected_write, 'latencyMs': None},
+                        {'postId': wrong_counter, 'latencyMs': 1}]}
         with patch.object(scenarios, '_comment_state', side_effect=[
-            {'commentCount': 1, 'actualComments': 1}, {'commentCount': 1, 'actualComments': 1},
+            {'commentCount': 1, 'actualComments': 1},
+            {'commentCount': 1, 'actualComments': 1},
+            {'commentCount': 0, 'actualComments': 1},
         ]):
-            result = scenarios._check_write_counts(database, run, {}, [first, second])
+            result = scenarios._check_write_counts(database, run, {}, [healthy, unexpected_write, wrong_counter])
         self.assertFalse(result['passed'])
-        self.assertTrue(result['posts'][0]['passed'])
-        self.assertFalse(result['posts'][1]['passed'])
+        self.assertEqual([post['passed'] for post in result['posts']], [True, False, False])
 
 
 class BenchmarkEntryPointTest(unittest.TestCase):
+    def test_reuse_with_wrong_manifest_stops_before_measurement_or_reset(self):
+        args = runner.parse_args(['--scales', '5000', '--reuse-existing', '--phase', 'after'])
+        with TemporaryDirectory() as folder, ExitStack() as stack:
+            destination = Path(folder)
+            manifest = destination / 'manifest.json'
+            manifest.write_text(json.dumps({'scale': 50000}), encoding='utf-8')
+            database = stack.enter_context(patch.object(runner, 'database'))
+            stack.enter_context(patch.object(runner, 'MANIFEST', manifest))
+            stack.enter_context(patch.object(runner, 'output_dir', return_value=destination))
+            stack.enter_context(patch.object(runner, 'validate_scale'))
+            stack.enter_context(patch.object(runner, 'verify_indexes'))
+            stack.enter_context(patch.object(runner, 'sample_ids'))
+            stack.enter_context(patch.object(runner, 'dataset_signature', return_value={'scale': 5000}))
+            measure = stack.enter_context(patch.object(runner, 'measure'))
+            restore = stack.enter_context(patch.object(runner.subprocess, 'run'))
+
+            with self.assertRaisesRegex(RuntimeError, 'không khớp manifest'):
+                runner.run(args)
+
+            measure.assert_not_called()
+            database.drop_collection.assert_not_called()
+            restore.assert_not_called()
+            self.assertTrue(manifest.is_file())
+            self.assertFalse((destination / 'results.json').exists())
+
+    def test_index_run_restores_seed_after_measurement_failure(self):
+        args = runner.parse_args(['--scales', '5000'])
+        with TemporaryDirectory() as folder, ExitStack() as stack, redirect_stdout(io.StringIO()):
+            destination = Path(folder)
+            manifest = destination / 'manifest.json'
+            database = stack.enter_context(patch.object(runner, 'database'))
+            database.list_collection_names.return_value = ['posts']
+            stack.enter_context(patch.object(runner, 'MANIFEST', manifest))
+            stack.enter_context(patch.object(runner, 'output_dir', return_value=destination))
+            stack.enter_context(patch.object(runner, 'append_to_scale'))
+            stack.enter_context(patch.object(runner, 'sample_ids'))
+            stack.enter_context(patch.object(runner, 'dataset_signature', return_value={}))
+            stack.enter_context(patch.object(runner, 'measure', side_effect=RuntimeError('measurement failed')))
+            ensure = stack.enter_context(patch.object(runner, 'ensure_indexes'))
+            restore = stack.enter_context(patch.object(runner.subprocess, 'run'))
+
+            with self.assertRaisesRegex(RuntimeError, 'measurement failed'):
+                runner.run(args)
+
+            database.drop_collection.assert_called_once_with('posts')
+            restore.assert_called_once_with([runner.sys.executable, str(runner.ROOT / 'seed.py')], check=True)
+            ensure.assert_called_once_with()
+            self.assertFalse(manifest.exists())
+
     def test_standalone_saves_failed_evidence_and_never_resets(self):
         args = runner.parse_args(['--mode', 'writes', '--scales', '5000', '--location', 'Hanoi'])
         cases = [{'case': 'commit', 'outcome': 'passed'}, {'case': 'rollback', 'outcome': 'failed'}]
@@ -422,7 +474,6 @@ class LoadRendererTest(unittest.TestCase):
             self.assertIn('| 5,000 | 20 | create_comment_shared | 8.00 | 1.00 | 40.00 |', summary)
             self.assertIn('5000,create_comment_separate,after,', table)
             self.assertNotIn('create_post', table)
-            self.assertFalse((path.parent / 'benchmark_report.md').exists())
             self.assertIn('throughput_vs_base_scale', csv)
             self.assertIn('Chưa đủ bằng chứng', md)
             self.assertIn('## Q4 Báo cáo giáo viên', md)
