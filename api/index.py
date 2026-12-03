@@ -70,13 +70,10 @@ def require_user(*roles):
     return g.user
 
 
-def accessible_space(space_type, space_id, moderate=False):
+def accessible_space(space_type, space_id):
     user = require_user()
     space = store.get_space(space_type, space_id)
-    if moderate:
-        if user["role"] != "TEACHER" or space["teacherId"] != user["_id"]:
-            raise store.PermissionDenied("Bạn không phụ trách không gian này")
-    elif space_type == "SUBJECT_CLASS" and user["role"] != "ADMIN":
+    if space_type == "SUBJECT_CLASS" and user["role"] != "ADMIN":
         if user["role"] == "STUDENT" and user.get("class") != space["targetClass"]:
             raise store.PermissionDenied("Bạn không thuộc lớp này")
         if user["role"] == "TEACHER" and space["teacherId"] != user["_id"]:
@@ -84,9 +81,9 @@ def accessible_space(space_type, space_id, moderate=False):
     return space
 
 
-def accessible_post(post_id, moderate=False):
+def accessible_post(post_id):
     post = store.get_post(post_id)
-    accessible_space(post["spaceType"], post["spaceId"], moderate=moderate)
+    accessible_space(post["spaceType"], post["spaceId"])
     return post
 
 

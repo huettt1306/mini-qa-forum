@@ -118,13 +118,16 @@ class ForumTest(unittest.TestCase):
         self.assertIn(f"/space/TOPIC/{topic['_id']}", response.text)
         list_spaces.assert_called_once_with(self.user)
 
-    def test_student_cannot_open_other_class(self):
-        self.login_as()
-        other = {"_id": self.space_id, "targetClass": "11A1", "teacherId": ObjectId(),
-                 "subject": "Toán"}
-        with patch.object(store, "get_space", return_value=other):
-            response = self.client.get(f"/space/SUBJECT_CLASS/{self.space_id}")
-        self.assertEqual(response.status_code, 403)
+    def test_student_and_teacher_cannot_open_other_class(self):
+        other = {**self.space, "targetClass": "11A1"}
+        with patch.object(store, "get_space", return_value=other), \
+             patch.object(store, "list_posts") as list_posts:
+            for role in ("STUDENT", "TEACHER"):
+                with self.subTest(role=role):
+                    self.login_as({**self.user, "role": role})
+                    response = self.client.get(f"/space/SUBJECT_CLASS/{self.space_id}")
+                    self.assertEqual(response.status_code, 403)
+        list_posts.assert_not_called()
 
     def test_space_list_passes_filters_and_hides_extra_pagination_row(self):
         self.login_as()
@@ -285,17 +288,24 @@ class ForumTest(unittest.TestCase):
         create.assert_not_called()
         assign.assert_not_called()
 
-    def test_admin_dashboard_renders_summary(self):
+    def test_admin_dashboard_renders_summary_and_lists_teachers(self):
         self.login_as({**self.user, "role": "ADMIN"})
         summary = {"users": 17, "teachers": 3, "students": 13, "classes": 1,
                    "topics": 0, "posts": 0, "comments": 0}
+        teacher = {"_id": self.space["teacherId"], "fullName": "Giáo viên kiểm thử",
+                   "subject": self.space["subject"]}
         with patch.object(store, "list_spaces", return_value=([self.space], [])), \
              patch.object(store, "admin_summary", return_value=summary), \
-             patch.object(store, "list_teachers", return_value=[]):
+             patch.object(store, "database") as database:
+            cursor = database.users.find.return_value
+            cursor.sort.return_value = [teacher]
             response = self.client.get("/admin")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Tài khoản: 17", response.text)
         self.assertIn(f"/admin/assign/SUBJECT_CLASS/{self.space_id}", response.text)
+        self.assertIn(teacher["fullName"], response.text)
+        database.users.find.assert_called_once_with({"role": "TEACHER"}, {"password": 0})
+        cursor.sort.assert_called_once_with("username", 1)
 
     def test_admin_create_topic_validates_text_then_creates_topic(self):
         self.login_as({**self.user, "role": "ADMIN"})

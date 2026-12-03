@@ -12,7 +12,7 @@ source venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Đặt `MONGODB_URI` hoặc `MONGO_URI` trong biến môi trường hoặc file `.env` ở thư mục gốc. Ứng dụng chọn database `school_forum`. 
+Đặt `MONGODB_URI` hoặc `MONGO_URI` trong biến môi trường hoặc file `.env` ở thư mục gốc. Ứng dụng chọn database `school_forum`.
 
 Chạy ứng dụng tại cổng 5000:
 
@@ -31,15 +31,17 @@ python3 ensure_indexes.py
 
 `ensure_indexes.py` quản lý 9 index phụ trên 5 collection. Có thể chạy riêng để bổ sung index còn thiếu cho dữ liệu đã có. Script giữ nguyên index đúng cấu hình và báo lỗi nếu một index cùng tên có cấu hình khác.
 
-
-
 ## Unit test
 
 ```bash
-MONGODB_URI=mongodb://unit-test.invalid:27017 python3 -m unittest discover -s tests -v
+env -u MONGO_TEST_URI MONGODB_URI=mongodb://unit-test.invalid:27017 python3 -m unittest discover -s tests -v
 ```
 
-Test dùng URI giả và mock các thao tác dữ liệu cần thiết. Test không đọc hoặc kết nối database trong `.env`.
+Unit test dùng URI giả và mock các thao tác dữ liệu. Để chạy thêm test tích hợp, đặt `MONGO_TEST_URI` trỏ tới nút primary của một MongoDB replica set cục bộ. Đổi cổng nếu replica set dùng cổng khác. Mỗi test tích hợp tạo và dọn một database thử nghiệm riêng.
+
+```bash
+MONGO_TEST_URI=mongodb://127.0.0.1:27017 python3 -m unittest discover -s tests -p test_mongo_integration.py -v
+```
 
 ## Thực nghiệm index
 
@@ -49,14 +51,22 @@ Test dùng URI giả và mock các thao tác dữ liệu cần thiết. Test kh�
 venv/bin/python -u benchmark/benchmark.py
 ```
 
-
 ## Benchmark replica set, transaction và tải
+
+Các chế độ này yêu cầu replica set có một primary và hai secondary khỏe mạnh. `--mode suite` xóa dữ liệu hiện có trong `school_forum` để nạp bộ dữ liệu benchmark. Chỉ chạy trên MongoDB dành riêng cho dữ liệu giả lập. Mặc định, suite khôi phục dữ liệu seed phát triển khi kết thúc.
 
 ```bash
 venv/bin/python -u benchmark/benchmark.py --mode suite --location "Hà Nội"
 ```
 
-Các chế độ độc lập dùng một bộ dữ liệu benchmark đã có index. Chúng xác minh replica set và transaction, sau đó chỉ chạy phép đo được chọn và dọn các bài thử của mình.
+Các chế độ độc lập dùng một bộ dữ liệu benchmark đã có index. Nếu chưa có dữ liệu đúng mốc, nạp và tạo index trước. Lệnh `seed.py --scale` xóa các collection hiện có trong `school_forum`.
+
+```bash
+venv/bin/python seed.py --scale 5000
+venv/bin/python ensure_indexes.py
+```
+
+Chọn chế độ cần chạy và dùng cùng mốc đã nạp. Mỗi chế độ xác minh replica set và transaction. Chế độ đọc hoặc ghi đồng thời tiếp tục chạy phép đo tương ứng và dọn dữ liệu thử do nó tạo.
 
 ```bash
 venv/bin/python -u benchmark/benchmark.py --mode verify --scales 5000 --location "Hà Nội"

@@ -301,11 +301,8 @@ def assign_teacher(space_type, space_id, teacher_id):
         "teacherId": teacher["_id"], "teacherName": teacher["fullName"]}})
 
 
-def list_teachers(subject=None):
-    query = {"role": "TEACHER"}
-    if subject:
-        query["subject"] = subject
-    return list(database.users.find(query, {"password": 0}).sort("username", 1))
+def list_teachers():
+    return list(database.users.find({"role": "TEACHER"}, {"password": 0}).sort("username", 1))
 
 
 def admin_summary():
